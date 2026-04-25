@@ -3,11 +3,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn as nn
+from skimage.color import lab2rgb
+from skimage.metrics import peak_signal_noise_ratio, structural_similarity
 from torch.optim import Adam
 
-from colorization.data import LoaderConfig, create_dataloaders
+from colorization.data import LoaderConfig, create_dataloaders, denormalize_ab, denormalize_l
 from colorization.model import ColorizationCNN
 
 CONFIG = {
@@ -49,6 +52,64 @@ def run_epoch(
     return total_loss / len(loader.dataset)
 
 
+def evaluate_test_metrics(
+    model: ColorizationCNN,
+    loader,
+    criterion: nn.Module,
+    device: torch.device,
+) -> dict[str, float]:
+    model.eval()
+    total_loss = 0.0
+    total_mae = 0.0
+    total_psnr = 0.0
+    total_ssim = 0.0
+    image_count = 0
+
+    with torch.no_grad():
+        for l_channel, ab_target in loader:
+            l_channel = l_channel.to(device, non_blocking=True)
+            ab_target = ab_target.to(device, non_blocking=True)
+            ab_pred = model(l_channel)
+            loss = criterion(ab_pred, ab_target)
+            batch_size = l_channel.size(0)
+            total_loss += loss.item() * batch_size
+
+            l_batch = l_channel.squeeze(1).cpu().numpy()
+            pred_batch = ab_pred.cpu().numpy().transpose(0, 2, 3, 1)
+            target_batch = ab_target.cpu().numpy().transpose(0, 2, 3, 1)
+
+            for i in range(batch_size):
+                pred_lab = np.concatenate(
+                    [denormalize_l(l_batch[i])[..., None], denormalize_ab(pred_batch[i])],
+                    axis=2,
+                )
+                target_lab = np.concatenate(
+                    [denormalize_l(l_batch[i])[..., None], denormalize_ab(target_batch[i])],
+                    axis=2,
+                )
+                pred_rgb = lab2rgb(pred_lab).clip(0.0, 1.0)
+                target_rgb = lab2rgb(target_lab).clip(0.0, 1.0)
+
+                total_mae += float(np.mean(np.abs(pred_rgb - target_rgb)))
+                total_psnr += float(peak_signal_noise_ratio(target_rgb, pred_rgb, data_range=1.0))
+                total_ssim += float(
+                    structural_similarity(
+                        target_rgb,
+                        pred_rgb,
+                        channel_axis=2,
+                        data_range=1.0,
+                    )
+                )
+                image_count += 1
+
+    return {
+        "test_loss": total_loss / len(loader.dataset),
+        "test_mae": total_mae / image_count,
+        "test_psnr": total_psnr / image_count,
+        "test_ssim": total_ssim / image_count,
+    }
+
+
 def main() -> None:
     device = torch.device(CONFIG["device"])
     train_loader, test_loader = create_dataloaders(
@@ -74,15 +135,32 @@ def main() -> None:
 
     for epoch in range(1, int(CONFIG["epochs"]) + 1):
         train_loss = run_epoch(model, train_loader, criterion, device, optimizer=optimizer)
-        test_loss = run_epoch(model, test_loader, criterion, device)
-        history.append({"epoch": epoch, "train_loss": train_loss, "test_loss": test_loss})
-        print(f"Epoch {epoch:03d} | train_loss={train_loss:.6f} | test_loss={test_loss:.6f}")
+        test_metrics = evaluate_test_metrics(model, test_loader, criterion, device)
+        test_loss = test_metrics["test_loss"]
+        history.append(
+            {
+                "epoch": epoch,
+                "train_loss": train_loss,
+                "test_loss": test_loss,
+                "test_mae": test_metrics["test_mae"],
+                "test_psnr": test_metrics["test_psnr"],
+                "test_ssim": test_metrics["test_ssim"],
+            }
+        )
+        print(
+            f"Epoch {epoch:03d} | train_loss={train_loss:.6f} | test_loss={test_loss:.6f} "
+            f"| test_mae={test_metrics['test_mae']:.6f} | test_psnr={test_metrics['test_psnr']:.4f} "
+            f"| test_ssim={test_metrics['test_ssim']:.4f}"
+        )
 
         checkpoint = {
             "model_state": model.state_dict(),
             "epoch": epoch,
             "train_loss": train_loss,
             "test_loss": test_loss,
+            "test_mae": test_metrics["test_mae"],
+            "test_psnr": test_metrics["test_psnr"],
+            "test_ssim": test_metrics["test_ssim"],
             "image_size": int(CONFIG["image_size"]),
         }
         torch.save(checkpoint, last_path)
