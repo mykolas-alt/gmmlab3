@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Colorization Demo</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="container">
+    <h1>Grayscale to Color Demo</h1>
+    <p>Upload a grayscale image and get a colorized PNG from the trained model.</p>
+
+    <form id="upload-form">
+      <input id="image-input" type="file" name="image" accept="image/*" required />
+      <button id="submit-btn" type="submit">Colorize</button>
+    </form>
+
+    <p id="status" class="status"></p>
+
+    <section id="result" class="result hidden">
+      <h2>Output</h2>
+      <img id="output-image" alt="Colorized output" />
+      <a id="download-link" download="colorized.png">Download PNG</a>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
+

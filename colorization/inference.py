@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import numpy as np
@@ -20,14 +21,13 @@ def load_checkpoint(model: ColorizationCNN, checkpoint_path: str, device: torch.
 
 
 @torch.no_grad()
-def colorize_grayscale_image(
+def colorize_grayscale_pil(
     model: ColorizationCNN,
-    image_path: str,
-    output_path: str,
+    source: Image.Image,
     image_size: int,
     device: torch.device,
-) -> None:
-    source = Image.open(image_path).convert("L")
+) -> Image.Image:
+    source = source.convert("L")
     source_resized = resize(source, [image_size, image_size], interpolation=InterpolationMode.BICUBIC)
 
     l_input_01 = to_tensor(source_resized).squeeze(0).numpy().astype(np.float32)
@@ -42,6 +42,32 @@ def colorize_grayscale_image(
 
     colorized = Image.fromarray(rgb)
     colorized = colorized.resize(source.size, Image.BICUBIC)
+    return colorized
+
+
+@torch.no_grad()
+def colorize_grayscale_bytes(
+    model: ColorizationCNN,
+    image_bytes: bytes,
+    image_size: int,
+    device: torch.device,
+) -> bytes:
+    source = Image.open(io.BytesIO(image_bytes))
+    colorized = colorize_grayscale_pil(model, source, image_size, device)
+    buffer = io.BytesIO()
+    colorized.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+@torch.no_grad()
+def colorize_grayscale_image(
+    model: ColorizationCNN,
+    image_path: str,
+    output_path: str,
+    image_size: int,
+    device: torch.device,
+) -> None:
+    source = Image.open(image_path)
+    colorized = colorize_grayscale_pil(model, source, image_size, device)
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     colorized.save(output_path)
-
